@@ -1099,7 +1099,18 @@ async function handleReplyForActiveRun(
     (currentNode.node_type === "send_buttons" ||
       currentNode.node_type === "send_list")
   ) {
-    matched = matchReplyId(currentNode, message.reply_id);
+    const preferenceTargets: Record<string, string> = {
+      veg: "veg_categories",
+      egg: "egg_categories",
+      nonveg: "nonveg_categories",
+    };
+
+    const preferenceTarget = preferenceTargets[message.reply_id];
+
+    matched =
+      preferenceTarget && nodes.has(preferenceTarget)
+        ? preferenceTarget
+        : matchReplyId(currentNode, message.reply_id);
   } else if (
     message.kind === "text" &&
     currentNode.node_type === "collect_input"
