@@ -990,6 +990,7 @@ export async function dispatchInboundToFlows(
 ): Promise<DispatchInboundResult> {
   const db = supabaseAdmin();
   let ownedRunId: string | null = null;
+
   try {
     const activeRun = await loadActiveRunForContact(
       db,
@@ -997,17 +998,16 @@ export async function dispatchInboundToFlows(
       input.contactId,
     );
 
-    // Idempotency — only matters if there's already a run for this
-    // contact. For new runs, the partial unique index catches duplicate
-    // starts at INSERT time.
     if (activeRun) {
       ownedRunId = activeRun.id;
+
       const dupe = await isDuplicateInbound(
         db,
         input.accountId,
         input.contactId,
         input.message.meta_message_id,
       );
+
       if (dupe) {
         return {
           consumed: true,
@@ -1015,20 +1015,50 @@ export async function dispatchInboundToFlows(
           outcome: "duplicate_inbound_ignored",
         };
       }
-      // One SELECT for the whole flow's nodes — advance loop is now
-      // in-memory. See loadAllNodes.
+
       const [runFlow, nodes] = await Promise.all([
         loadFlow(db, activeRun.flow_id),
         loadAllNodes(db, activeRun.flow_id),
       ]);
+
       const now = new Date();
+
       const closure = closureForActiveRun({
         run: activeRun,
         flow: runFlow,
         nodeKeys: nodes,
         now,
       });
+
       if (!closure) {
+        if (
+  input.message.kind === "text" &&
+  ["hi", "hello", "hey", "hy"].includes(
+    input.message.text.trim().toLowerCase(),
+  )
+) {
+          const entryFlow = await findEntryFlow(
+            db,
+            input.accountId,
+            input.message,
+            false,
+          );
+
+          if (entryFlow?.entry_node_id) {
+            await endRun(
+              db,
+              activeRun.id,
+              "cancelled",
+              "restarted_by_keyword",
+            );
+
+            ownedRunId = null;
+
+            const entryNodes = await loadAllNodes(db, entryFlow.id);
+            return startNewRun(db, entryFlow, input, entryNodes);
+          }
+        }
+
         return handleReplyForActiveRun(
           db,
           activeRun,
@@ -1037,20 +1067,22 @@ export async function dispatchInboundToFlows(
           nodes,
         );
       }
+
       await closeActiveRun(db, activeRun, closure, now);
       ownedRunId = null;
     }
 
-    // No active run → look for a flow whose entry trigger matches.
     const flow = await findEntryFlow(
       db,
       input.accountId,
       input.message,
       input.isFirstInboundMessage,
     );
+
     if (!flow || !flow.entry_node_id) {
       return { consumed: false, outcome: "no_match" };
     }
+
     const nodes = await loadAllNodes(db, flow.id);
     return startNewRun(db, flow, input, nodes);
   } catch (err) {
@@ -1058,9 +1090,11 @@ export async function dispatchInboundToFlows(
       "[flows] dispatchInboundToFlows threw:",
       err instanceof Error ? err.message : err,
     );
+
     if (ownedRunId) {
       return { consumed: true, flow_run_id: ownedRunId, outcome: "run_error" };
     }
+
     return { consumed: false, outcome: "no_match" };
   }
 }
